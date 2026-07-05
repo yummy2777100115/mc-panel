@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1.0">
+<title>MC Panel</title>
+<link rel="stylesheet" href="/libs/element-plus.css">
+<link rel="stylesheet" href="/style.css">
+<script src="/libs/vue.global.prod.js"></script>
+<script src="/libs/element-plus.js"></script>
+<script src="/libs/element-plus-icons.js"></script>
+</head>
+<body>
+<div id="app">
+<div class="login-wrap" v-if="!logged">
+<div class="login-card">
+<div class="logo">MC 控制面板</div>
+<div class="sub">远程服务器管理</div>
+<el-form :model="f" label-position="top">
+<el-form-item label="SSH 地址"><el-input v-model="f.host" placeholder="例如: 192.168.1.1" size="large"/></el-form-item>
+<el-form-item label="端口"><el-input v-model="f.port" placeholder="例如: 22" size="large"/></el-form-item>
+<el-form-item label="用户名"><el-input v-model="f.user" placeholder="例如: root" size="large"/></el-form-item>
+<el-form-item label="密码"><el-input v-model="f.pass" type="password" show-password size="large" placeholder="输入SSH密码"/></el-form-item>
+<el-form-item label="MC 路径"><el-input v-model="f.mcpath" placeholder="例如: /opt/mcserver" size="large"/></el-form-item>
+<el-checkbox v-model="f.rem" style="margin-bottom:16px">记住登录</el-checkbox>
+<el-button type="primary" size="large" @click="go" :loading="ld" style="width:100%">连接服务器</el-button>
+</el-form>
+</div>
+</div>
+<div v-if="logged">
+<div class="dash-header">
+<div><h1>MC 控制面板<span class="server-tag" v-if="f.host">@ {{f.host}}</span></h1></div>
+<div><el-button type="danger" size="small" plain @click="out">退出登录</el-button></div>
+</div>
+<div class="dash-body">
+<div class="stat-grid">
+<div class="stat-card"><div class="label">状态</div><div class="value" :class="on?'on':'off'">{{on?'在线':'离线'}}</div></div>
+<div class="stat-card"><div class="label">系统内存</div><div class="value">{{mem}}</div></div>
+<div class="stat-card"><div class="label">玩家数</div><div class="value">{{pl}}</div></div>
+<div class="stat-card"><div class="label">运行时长</div><div class="value">{{ut}}</div></div>
+</div>
+<div class="action-bar">
+<el-button type="success" @click="act('start')" :loading="a=='start'">启动</el-button>
+<el-button type="danger" @click="sd=true">停止</el-button>
+<el-button type="warning" @click="act('restart')" :loading="a=='restart'">重启</el-button>
+<el-button type="primary" @click="act('backup')" :loading="a=='backup'">备份</el-button>
+</div>
+<div class="main-row">
+<div class="cmd-sidebar">
+<div class="cp-title">命令分类</div>
+<div class="cp-group" v-for="(grp,gi) in groups" :key="gi">
+<div class="cp-group-header" @click="grp.open=!grp.open">
+<span>{{grp.name}}</span>
+<el-icon :class="{open:grp.open}"><ArrowRight /></el-icon>
+</div>
+<div class="cp-btns" v-show="grp.open">
+<el-button size="small" v-for="(cmd,ci) in grp.cmds" :key="ci" @click="runCmd(grp,cmd)" :title="cmd.p||cmd.label">{{cmd.label}}</el-button>
+</div>
+</div>
+</div>
+<div class="console-wrap">
+<div class="console-box">
+<div class="cb-title">MC 控制台</div>
+<div class="console-out" id="cbx" v-text="co"></div>
+<div class="console-input-row">
+<input v-model="ci" placeholder="输入命令后按回车发送..." @keyup.enter="sc"/>
+<el-button type="primary" @click="sc">发送</el-button>
+</div>
+</div>
+</div>
+</div>
+</div>
+</div>
+<el-dialog v-model="sd" title="停止服务器" width="360px">
+<p>确定要停止 Minecraft 服务器吗？所有玩家将被断开连接。</p>
+<template #footer>
+<el-button @click="sd=false">取消</el-button>
+<el-button type="danger" @click="sd=false;act('stop')">确认停止</el-button>
+</template>
+</el-dialog>
+<el-dialog v-model="ad" :title="at" width="380px">
+<el-form label-position="top">
+<el-form-item :label="al"><el-input v-model="av" :placeholder="ap" size="large" @keyup.enter="confirmArg"/></el-form-item>
+</el-form>
+<template #footer>
+<el-button @click="ad=false">取消</el-button>
+<el-button type="primary" @click="confirmArg">确认</el-button>
+</template>
+</el-dialog>
+</div>
+<script src="/app.js"></script>
+</body>
+</html>
