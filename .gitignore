@@ -1,3 +1,16 @@
 ﻿.session_secret
 node_modules
+.worktrees/
+data/
+
+.env
+.env.*
+!.env.example
+secrets/
+*.pem
+*.key
+*.db
+*.db-shm
+*.db-wal
+*.log
 

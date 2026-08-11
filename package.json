@@ -1,8 +1,32 @@
- {
+{
    "name": "mc-panel",
    "version": "1.0.0",
-   "description": "MC Server Web Control Panel",
+   "description": "Security-focused Ubuntu operations console with a Minecraft application adapter",
    "main": "server.js",
-   "scripts": { "start": "node server.js" },
-   "dependencies": { "express": "^4.18.0", "ssh2": "^1.15.0", "express-session": "^1.18.0" }
- }
+   "license": "MIT",
+   "engines": {
+      "node": ">=22"
+   },
+   "scripts": {
+      "start": "node server.js",
+      "test": "node --test --test-reporter=spec",
+      "build:template": "node scripts/build-template.js",
+      "check:template": "node scripts/build-template.js --check",
+      "check": "npm run check:template && node --check server.js && node --check app.js && node --check public/api.js && node --check public/app.js && node --check public/render.js",
+      "verify": "npm run check && npm test && npm audit --omit=dev --registry=https://registry.npmjs.org"
+   },
+   "dependencies": {
+      "bcryptjs": "^3.0.3",
+      "better-sqlite3": "^13.0.3",
+      "express": "^4.18.0",
+      "express-rate-limit": "^8.6.2",
+      "express-session": "^1.18.0",
+      "helmet": "^8.3.0",
+      "ssh2": "^1.15.0",
+      "zod": "^4.4.3"
+   },
+   "devDependencies": {
+      "@vue/compiler-dom": "^3.4.38",
+      "supertest": "^7.2.2"
+   }
+}

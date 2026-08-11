@@ -1,93 +1,299 @@
 <!DOCTYPE html>
-<html lang="zh">
+<html lang="zh-CN">
 <head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width,initial-scale=1.0">
-<title>MC Panel</title>
-<link rel="stylesheet" href="/libs/element-plus.css">
-<link rel="stylesheet" href="/style.css">
-<script src="/libs/vue.global.prod.js"></script>
-<script src="/libs/element-plus.js"></script>
-<script src="/libs/element-plus-icons.js"></script>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#f3f4ef">
+  <meta name="description" content="Yummy Ops 轻量安全的 Ubuntu 运维面板">
+  <title>Yummy Ops</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/libs/vue.global.prod.js"></script>
 </head>
 <body>
-<div id="app">
-<div class="login-wrap" v-if="!logged">
-<div class="login-card">
-<div class="logo">MC 控制面板</div>
-<div class="sub">远程服务器管理</div>
-<el-form :model="f" label-position="top">
-<el-form-item label="SSH 地址"><el-input v-model="f.host" placeholder="例如: 192.168.1.1" size="large"/></el-form-item>
-<el-form-item label="端口"><el-input v-model="f.port" placeholder="例如: 22" size="large"/></el-form-item>
-<el-form-item label="用户名"><el-input v-model="f.user" placeholder="例如: root" size="large"/></el-form-item>
-<el-form-item label="密码"><el-input v-model="f.pass" type="password" show-password size="large" placeholder="输入SSH密码"/></el-form-item>
-<el-form-item label="MC 路径"><el-input v-model="f.mcpath" placeholder="例如: /opt/mcserver" size="large"/></el-form-item>
-<el-checkbox v-model="f.rem" style="margin-bottom:16px">记住登录</el-checkbox>
-<el-button type="primary" size="large" @click="go" :loading="ld" style="width:100%">连接服务器</el-button>
-</el-form>
+<div id="app" v-cloak>
+  <div class="boot-screen" v-if="booting">
+    <div class="boot-mark">YO</div>
+    <div class="boot-copy">正在连接运维面板…</div>
+  </div>
+
+  <main class="auth-screen" v-else-if="!logged">
+    <section class="auth-aside" aria-label="产品介绍">
+      <div class="brand-lockup">
+        <div class="brand-mark">YO</div>
+        <div><strong>Yummy Ops</strong><span>轻量 Ubuntu 运维面板</span></div>
+      </div>
+      <div class="auth-pitch">
+        <p class="eyebrow">状态、操作与审计集中管理</p>
+        <h1>服务器状态，<br>一眼看清。</h1>
+        <p>用固定安全操作代替网页终端，持续记录主机状态、服务变化与管理员操作。</p>
+        <ul>
+          <li><span>24h</span>主机资源趋势</li>
+          <li><span>SSH</span>密钥连接与操作白名单</li>
+          <li><span>LOG</span>备份和审计记录</li>
+        </ul>
+      </div>
+      <p class="auth-footnote">面向个人服务器与小型部署</p>
+    </section>
+
+    <section class="auth-panel">
+      <form class="auth-card" @submit.prevent="submitAuth">
+        <div class="auth-heading">
+          <span class="status-dot"></span>
+          <div>
+            <p>{{ setupRequired ? '首次初始化' : '管理员登录' }}</p>
+            <h2>{{ setupRequired ? '创建控制台管理员' : '欢迎回来' }}</h2>
+          </div>
+        </div>
+        <label>
+          <span>管理员账号</span>
+          <input v-model.trim="authForm.username" autocomplete="username" minlength="3" maxlength="32" required placeholder="admin">
+        </label>
+        <label>
+          <span>安全密码</span>
+          <input v-model="authForm.password" type="password" :autocomplete="setupRequired ? 'new-password' : 'current-password'" minlength="8" maxlength="128" required placeholder="至少 8 位">
+        </label>
+        <label v-if="setupRequired">
+          <span>确认密码</span>
+          <input v-model="authForm.confirmPassword" type="password" autocomplete="new-password" minlength="8" maxlength="128" required placeholder="再次输入密码">
+        </label>
+        <p class="form-error" v-if="authError">{{ authError }}</p>
+        <button class="primary-button wide" type="submit" :disabled="authLoading">
+          <span>{{ authLoading ? '验证中…' : (setupRequired ? '创建并进入' : '登录面板') }}</span>
+          <b>→</b>
+        </button>
+        <p class="security-note">账号凭据只用于当前加密会话，不写入浏览器存储。</p>
+      </form>
+    </section>
+  </main>
+
+  <div class="product-shell" v-else>
+    <aside class="sidebar">
+      <div class="brand-lockup compact">
+        <div class="brand-mark">YO</div>
+        <div><strong>Yummy Ops</strong><span>轻量运维面板</span></div>
+      </div>
+      <nav aria-label="主导航">
+        <button v-for="item in navItems" :key="item.name" :class="{active:page===item.name}" @click="page=item.name">
+          <i>{{ item.icon }}</i><span>{{ item.label }}</span><em v-if="item.name==='hosts'">{{ hosts.length }}</em>
+        </button>
+      </nav>
+      <div class="sidebar-foot">
+        <div class="operator"><span>{{ username.slice(0,1).toUpperCase() }}</span><div><b>{{ username }}</b><small>系统管理员</small></div></div>
+        <button class="icon-button" title="退出登录" @click="logout">退出</button>
+      </div>
+    </aside>
+
+    <section class="workspace">
+      <header class="topbar">
+        <div>
+          <p class="breadcrumb">Yummy Ops · {{ currentTitle }}</p>
+          <h1>{{ currentTitle }}</h1>
+        </div>
+        <div class="topbar-actions">
+          <label class="host-select" v-if="hosts.length">
+            <span>当前主机</span>
+            <select v-model.number="selectedHostId" @change="loadHostData">
+              <option v-for="host in hosts" :key="host.id" :value="host.id">{{ host.name }} · {{ host.address }}</option>
+            </select>
+          </label>
+          <button class="refresh-button" :class="{spinning:refreshing}" @click="refreshAll" title="刷新数据"><i>↻</i><span>刷新</span></button>
+        </div>
+      </header>
+
+      <div class="workspace-body">
+        <section v-if="page==='overview'" class="page-stack overview-page">
+          <header class="overview-hero">
+            <div class="hero-copy">
+              <p class="eyebrow">主机运行概览</p>
+              <h2>{{ selectedHost ? selectedHost.name : '还没有连接主机' }}</h2>
+              <p>{{ selectedHost ? `${selectedHost.username}@${selectedHost.address}:${selectedHost.port}` : '添加第一台 Ubuntu 主机，开始持续采集运行状态。' }}</p>
+            </div>
+            <div class="freshness-card" :class="freshnessClass">
+              <span class="state-mark"></span>
+              <div>
+                <b v-if="dashboard && dashboard.freshness==='fresh'">数据正常</b>
+                <b v-else-if="dashboard && dashboard.freshness==='stale'">数据延迟</b>
+                <b v-else>正在收集首份数据</b>
+                <small>{{ freshnessDescription }}</small>
+              </div>
+            </div>
+          </header>
+
+          <div class="notice error-notice" v-if="dashboardError"><span>!</span><p><b>本次刷新失败</b>{{ dashboardError }}，已保留上一份成功数据。</p></div>
+
+          <div class="metrics-grid">
+            <article class="metric-card">
+              <div class="metric-head"><span>CPU 使用率</span><i>处理器</i></div>
+              <strong>{{ metric(metrics.cpuPercent, '%') }}</strong>
+              <svg class="mini-chart" viewBox="0 0 160 44" aria-hidden="true"><polyline v-for="(segment,index) in miniSegments('cpuPercent')" :key="`cpu-${index}`" :points="segment"></polyline></svg>
+              <small>{{ metrics.collectedAt ? `更新于 ${formatTime(metrics.collectedAt)}` : '等待采集' }}</small>
+            </article>
+            <article class="metric-card">
+              <div class="metric-head"><span>内存使用</span><i>{{ metrics.memoryTotalMb ? `${(metrics.memoryTotalMb/1024).toFixed(1)} GB` : '总量未知' }}</i></div>
+              <strong>{{ metric(memoryPercent, '%') }}</strong>
+              <svg class="mini-chart" viewBox="0 0 160 44" aria-hidden="true"><polyline v-for="(segment,index) in miniSegments('memoryPercent')" :key="`memory-${index}`" :points="segment"></polyline></svg>
+              <small>{{ memoryLabel }} 已使用</small>
+            </article>
+            <article class="metric-card">
+              <div class="metric-head"><span>根分区</span><i>磁盘</i></div>
+              <strong>{{ metric(metrics.diskUsedPercent, '%') }}</strong>
+              <svg class="mini-chart" viewBox="0 0 160 44" aria-hidden="true"><polyline v-for="(segment,index) in miniSegments('diskUsedPercent')" :key="`disk-${index}`" :points="segment"></polyline></svg>
+              <small>根分区已使用</small>
+            </article>
+            <article class="metric-card">
+              <div class="metric-head"><span>持续运行</span><i>1 分钟负载 {{ metric(metrics.load1, '') }}</i></div>
+              <strong class="uptime-value">{{ uptimeLabel }}</strong>
+              <div class="uptime-line"><span :style="{width:dashboard && dashboard.current ? '100%' : '0%'}"></span></div>
+              <small>系统运行时间</small>
+            </article>
+          </div>
+
+          <article class="panel trend-panel" aria-label="24 小时资源趋势">
+            <div class="panel-heading">
+              <div><p class="eyebrow">最近 24 小时</p><h3>{{ trendTitle }}趋势</h3></div>
+              <div class="trend-tabs" role="tablist" aria-label="切换趋势指标">
+                <button v-for="option in trendOptions" :key="option.value" :class="{active:trendMetric===option.value}" @click="trendMetric=option.value">{{ option.label }}</button>
+              </div>
+            </div>
+            <div class="chart-wrap" v-if="chartSegments.length">
+              <svg viewBox="0 0 960 240" role="img" :aria-label="`${trendTitle}最近 24 小时趋势图`" preserveAspectRatio="none">
+                <g class="chart-grid"><line x1="0" y1="0" x2="960" y2="0"></line><line x1="0" y1="80" x2="960" y2="80"></line><line x1="0" y1="160" x2="960" y2="160"></line><line x1="0" y1="240" x2="960" y2="240"></line></g>
+                <polyline class="trend-line" v-for="(segment,index) in chartSegments" :key="index" :points="segment"></polyline>
+              </svg>
+              <div class="chart-axis"><span>24 小时前</span><span>12 小时前</span><span>现在</span></div>
+            </div>
+            <div class="chart-empty" v-else><span>↗</span><div><b>正在收集首份数据</b><p>采样器每 5 分钟记录一次，形成趋势后会显示在这里。</p></div></div>
+          </article>
+
+          <div class="dashboard-grid">
+            <article class="panel service-panel">
+              <div class="panel-heading"><div><p class="eyebrow">固定服务检查</p><h3>服务状态</h3></div><small>{{ dashboard && dashboard.services.length ? formatTime(dashboard.services[0].checkedAt) : '尚未检查' }}</small></div>
+              <div class="service-list" v-if="dashboard && dashboard.services.length">
+                <div class="service-row" v-for="item in dashboard.services" :key="item.id">
+                  <span class="service-icon">{{ item.label.slice(0,1) }}</span>
+                  <div><b>{{ item.label }}</b><small>{{ serviceStateDescription(item) }}</small></div>
+                  <em :class="`state-${item.state}`"><i></i>{{ serviceStateLabel(item.state) }}</em>
+                </div>
+              </div>
+              <div class="empty-inline" v-else>选择主机后检查固定服务状态</div>
+            </article>
+
+            <article class="panel event-panel">
+              <div class="panel-heading"><div><p class="eyebrow">采集异常与管理员操作</p><h3>最近事件</h3></div><button class="text-button" @click="page='audit'">查看审计</button></div>
+              <div class="event-list" v-if="dashboard && dashboard.recentEvents.length">
+                <div v-for="event in dashboard.recentEvents" :key="event.id">
+                  <i :class="event.outcome"></i><span><b>{{ eventTitle(event) }}</b><small>{{ eventDescription(event) }}</small></span><time>{{ formatTime(event.createdAt) }}</time>
+                </div>
+              </div>
+              <div class="empty-inline" v-else>暂时没有异常或操作记录</div>
+            </article>
+          </div>
+
+          <article class="panel host-summary">
+            <div><p class="eyebrow">主机信息</p><h3>{{ selectedHost ? selectedHost.name : '未选择主机' }}</h3></div>
+            <dl>
+              <div><dt>连接地址</dt><dd>{{ selectedHost ? `${selectedHost.address}:${selectedHost.port}` : '—' }}</dd></div>
+              <div><dt>系统用户</dt><dd>{{ selectedHost ? selectedHost.username : '—' }}</dd></div>
+              <div><dt>运行时间</dt><dd>{{ uptimeLabel }}</dd></div>
+              <div><dt>最近成功采集</dt><dd>{{ dashboard && dashboard.current ? formatTime(dashboard.current.collectedAt) : '—' }}</dd></div>
+            </dl>
+          </article>
+        </section>
+
+        <section v-else-if="page==='hosts'" class="page-stack">
+          <div class="section-heading"><div><p class="eyebrow">安全的 SSH 主机清单</p><h2>受管主机</h2><p>连接只使用服务器端密钥，浏览器不会接触私钥。</p></div><button class="primary-button" @click="openHostModal()">＋ 添加主机</button></div>
+          <div class="host-grid" v-if="hosts.length">
+            <article class="host-card" v-for="host in hosts" :key="host.id" :class="{selected:selectedHostId===host.id}" @click="selectHost(host.id)">
+              <div class="host-card-top"><span class="host-icon">{{ host.name.slice(0,2).toUpperCase() }}</span><div class="host-menu"><button @click.stop="checkHost(host)">检测</button><button @click.stop="openHostModal(host)">编辑</button><button class="danger-link" @click.stop="askDeleteHost(host)">删除</button></div></div>
+              <h3>{{ host.name }}</h3><p>{{ host.address }}:{{ host.port }}</p>
+              <div class="host-meta"><span><i></i>{{ host.username }}</span><span>{{ host.keyConfigured ? '密钥已配置' : '缺少密钥' }}</span></div>
+            </article>
+          </div>
+          <div class="empty-state" v-else><span>＋</span><h3>还没有受管主机</h3><p>添加 Ubuntu 主机后，面板会自动采集状态。</p><button class="primary-button" @click="openHostModal()">添加第一台主机</button></div>
+        </section>
+
+        <section v-else-if="page==='applications'" class="page-stack">
+          <div class="section-heading"><div><p class="eyebrow">受控应用适配器</p><h2>Minecraft</h2><p>所有操作均来自后端固定白名单，不开放任意终端。</p></div><span class="service-badge" :class="`state-${minecraftService ? minecraftService.state : 'unknown'}`">{{ serviceStateLabel(minecraftService ? minecraftService.state : 'unknown') }}</span></div>
+          <div class="application-grid">
+            <article class="panel command-panel">
+              <div class="panel-title"><div><span>高频固定操作</span><h3>服务控制</h3></div></div>
+              <div class="command-grid">
+                <button @click="runAction('start')"><b>▶</b><span>启动</span></button>
+                <button @click="askAction('stop')"><b>■</b><span>停止</span></button>
+                <button @click="askAction('restart')"><b>↻</b><span>重启</span></button>
+                <button @click="runAction('save')"><b>◇</b><span>保存世界</span></button>
+                <button @click="runAction('weather',{weather:'clear'})"><b>☀</b><span>晴朗天气</span></button>
+                <button @click="runAction('time',{time:'day'})"><b>◐</b><span>设为白天</span></button>
+              </div>
+              <form class="inline-command" @submit.prevent="sendAnnouncement">
+                <label><span>全服公告</span><input v-model.trim="announcement" maxlength="120" placeholder="输入最多 120 字的公告"></label>
+                <button class="primary-button" :disabled="!announcement">发送</button>
+              </form>
+              <form class="inline-command" @submit.prevent="runPlayerAction">
+                <label><span>玩家管理</span><input v-model.trim="playerName" maxlength="16" placeholder="Minecraft 玩家名"></label>
+                <select v-model="playerAction"><option value="op">授予 OP</option><option value="deop">取消 OP</option><option value="whitelist-add">加入白名单</option><option value="whitelist-remove">移出白名单</option></select>
+                <button class="secondary-button" :disabled="!playerName">执行</button>
+              </form>
+            </article>
+            <article class="panel log-panel">
+              <div class="panel-title"><div><span>只读输出</span><h3>运行日志</h3></div><button class="text-button" @click="loadLogs">刷新</button></div>
+              <pre>{{ logs || '等待日志输出…' }}</pre>
+            </article>
+          </div>
+        </section>
+
+        <section v-else-if="page==='backups'" class="page-stack">
+          <div class="section-heading"><div><p class="eyebrow">可下载的恢复文件</p><h2>备份文件</h2><p>文件名由服务器生成，下载路径经过严格校验。</p></div><button class="primary-button" @click="createBackup">＋ 创建备份</button></div>
+          <div class="data-table panel" v-if="backups.length">
+            <div class="table-row table-head"><span>备份文件</span><span>大小</span><span>状态</span><span>操作</span></div>
+            <div class="table-row" v-for="backup in backups" :key="backup.filename"><span class="mono">{{ backup.filename }}</span><span>{{ formatBytes(backup.sizeBytes) }}</span><span><i class="ok-dot"></i>可用</span><span><button class="text-button" @click="downloadBackup(backup.filename)">下载 ↓</button></span></div>
+          </div>
+          <div class="empty-state" v-else><span>⇩</span><h3>暂无备份文件</h3><p>创建第一份受控 Minecraft 世界备份。</p><button class="primary-button" @click="createBackup">创建备份</button></div>
+        </section>
+
+        <section v-else class="page-stack">
+          <div class="section-heading"><div><p class="eyebrow">不可变操作记录</p><h2>审计日志</h2><p>记录登录、主机、应用和备份操作，不记录敏感凭据。</p></div></div>
+          <div class="data-table audit-table panel" v-if="audits.length">
+            <div class="table-row table-head"><span>时间</span><span>动作</span><span>结果</span><span>详情</span></div>
+            <div class="table-row" v-for="event in audits" :key="event.id"><span>{{ formatTime(event.createdAt) }}</span><span class="mono">{{ event.action }}</span><span><b class="outcome" :class="event.outcome">{{ event.outcome==='success' ? '成功' : '失败' }}</b></span><span>{{ detailText(event.detail) || '—' }}</span></div>
+          </div>
+          <div class="empty-state" v-else><span>◎</span><h3>暂无审计记录</h3></div>
+        </section>
+      </div>
+    </section>
+
+    <nav class="mobile-nav" aria-label="移动端主导航">
+      <button v-for="item in navItems" :key="item.name" :class="{active:page===item.name}" @click="page=item.name"><i>{{ item.icon }}</i><span>{{ item.short }}</span></button>
+    </nav>
+  </div>
+
+  <div class="modal-backdrop" v-if="hostModal.open" @click.self="hostModal.open=false">
+    <form class="modal" @submit.prevent="saveHost">
+      <div class="modal-head"><div><p class="eyebrow">连接 Ubuntu 主机</p><h2>{{ hostModal.id ? '编辑主机' : '添加主机' }}</h2></div><button type="button" @click="hostModal.open=false">×</button></div>
+      <div class="form-grid">
+        <label class="full"><span>显示名称</span><input v-model.trim="hostForm.name" required maxlength="64" placeholder="例如：生产服务器"></label>
+        <label class="full"><span>主机地址</span><input v-model.trim="hostForm.address" required placeholder="server.example.com"></label>
+        <label><span>SSH 端口</span><input v-model.number="hostForm.port" type="number" min="1" max="65535" required></label>
+        <label><span>系统用户</span><input v-model.trim="hostForm.username" required placeholder="panel"></label>
+      </div>
+      <details class="advanced-settings" :open="!hostModal.id">
+        <summary>高级设置 · SSH 私钥</summary>
+        <label><span>服务端私钥路径</span><input v-model.trim="hostForm.keyPath" :required="!hostModal.id" :placeholder="hostModal.id ? '已配置，留空保持不变' : '/run/secrets/panel_ssh_key'"></label>
+        <p>这里只保存服务器上的文件路径，不保存密码或私钥内容。</p>
+      </details>
+      <div class="modal-actions"><button type="button" class="ghost-button" @click="hostModal.open=false">取消</button><button class="primary-button" :disabled="hostModal.saving">{{ hostModal.saving?'保存中…':'保存主机' }}</button></div>
+    </form>
+  </div>
+
+  <div class="modal-backdrop" v-if="confirmModal.open" @click.self="confirmModal.open=false">
+    <div class="modal confirm-modal"><div class="warning-mark">!</div><h2>{{ confirmModal.title }}</h2><p>{{ confirmModal.message }}</p><div class="modal-actions"><button class="ghost-button" @click="confirmModal.open=false">取消</button><button class="danger-button" @click="confirmAction">确认执行</button></div></div>
+  </div>
+
+  <transition name="toast"><div class="toast" :class="toast.type" v-if="toast.visible"><i>{{ toast.type==='success'?'✓':'!' }}</i><span>{{ toast.message }}</span></div></transition>
 </div>
-</div>
-<div v-if="logged">
-<div class="dash-header">
-<div><h1>MC 控制面板<span class="server-tag" v-if="f.host">@ {{f.host}}</span></h1></div>
-<div><el-button type="danger" size="small" plain @click="out">退出登录</el-button></div>
-</div>
-<div class="dash-body">
-<div class="stat-grid">
-<div class="stat-card"><div class="label">状态</div><div class="value" :class="on?'on':'off'">{{on?'在线':'离线'}}</div></div>
-<div class="stat-card"><div class="label">系统内存</div><div class="value">{{mem}}</div></div>
-<div class="stat-card"><div class="label">玩家数</div><div class="value">{{pl}}</div></div>
-<div class="stat-card"><div class="label">运行时长</div><div class="value">{{ut}}</div></div>
-</div>
-<div class="action-bar">
-<el-button type="success" @click="act('start')" :loading="a=='start'">启动</el-button>
-<el-button type="danger" @click="sd=true">停止</el-button>
-<el-button type="warning" @click="act('restart')" :loading="a=='restart'">重启</el-button>
-<el-button type="primary" @click="act('backup')" :loading="a=='backup'">备份</el-button>
-</div>
-<div class="main-row">
-<div class="cmd-sidebar">
-<div class="cp-title">命令分类</div>
-<div class="cp-group" v-for="(grp,gi) in groups" :key="gi">
-<div class="cp-group-header" @click="grp.open=!grp.open">
-<span>{{grp.name}}</span>
-<el-icon :class="{open:grp.open}"><ArrowRight /></el-icon>
-</div>
-<div class="cp-btns" v-show="grp.open">
-<el-button size="small" v-for="(cmd,ci) in grp.cmds" :key="ci" @click="runCmd(grp,cmd)" :title="cmd.p||cmd.label">{{cmd.label}}</el-button>
-</div>
-</div>
-</div>
-<div class="console-wrap">
-<div class="console-box">
-<div class="cb-title">MC 控制台</div>
-<div class="console-out" id="cbx" v-text="co"></div>
-<div class="console-input-row">
-<input v-model="ci" placeholder="输入命令后按回车发送..." @keyup.enter="sc"/>
-<el-button type="primary" @click="sc">发送</el-button>
-</div>
-</div>
-</div>
-</div>
-</div>
-</div>
-<el-dialog v-model="sd" title="停止服务器" width="360px">
-<p>确定要停止 Minecraft 服务器吗？所有玩家将被断开连接。</p>
-<template #footer>
-<el-button @click="sd=false">取消</el-button>
-<el-button type="danger" @click="sd=false;act('stop')">确认停止</el-button>
-</template>
-</el-dialog>
-<el-dialog v-model="ad" :title="at" width="380px">
-<el-form label-position="top">
-<el-form-item :label="al"><el-input v-model="av" :placeholder="ap" size="large" @keyup.enter="confirmArg"/></el-form-item>
-</el-form>
-<template #footer>
-<el-button @click="ad=false">取消</el-button>
-<el-button type="primary" @click="confirmArg">确认</el-button>
-</template>
-</el-dialog>
-</div>
+<script src="/api.js"></script>
+<script src="/charts.js"></script>
+<script src="/render.js"></script>
 <script src="/app.js"></script>
 </body>
 </html>

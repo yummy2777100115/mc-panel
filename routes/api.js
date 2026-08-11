@@ -1,93 +1,176 @@
-const { sanitizeCmd, screenStuff, sshExec, isSelf } = require('../lib/executor');
-const config = require('../config');
-const path = require('path');
-const fs = require('fs');
+const { collectMetrics } = require('../services/monitor');
+const { buildDashboard, DAY_MS } = require('../services/dashboard');
+const { sendError } = require('../middleware/errors');
 
-module.exports = function (app) {
-  app.get('/api/status', (req, res) => {
-    const mcp = req.session.mcpath || config.mcPath;
-    sshExec(req, "ps aux | grep 'java.*nogui' | grep -v grep | awk '{print $2,$4,$3}'", (e, ps) => {
-      if (e || !ps) return res.json({ online: false });
-      const p = ps.split(/s+/);
-      sshExec(req, "free -m | awk '/Mem:/{print $3\"/\"$2}'", (e2, mem) => {
-        sshExec(req, 'uptime -p', (e3, ut) => {
-          sshExec(req, "grep -c 'joined the game' " + mcp + "/logs/latest.log 2>/dev/null || echo 0", (e4, pl) => {
-            res.json({
-              online: true,
-              pid: p[0] || '?',
-              mem_percent: (p[1] || '?') + '%',
-              cpu_percent: (p[2] || '?') + '%',
-              system_mem: mem || '--',
-              uptime_raw: ut || '--',
-              players: parseInt(pl || '0')
-            });
-          });
-        });
-      });
-    });
-  });
+function findHost(req, res, storage) {
+  const hostId = Number(req.params.hostId);
+  if (!Number.isInteger(hostId) || hostId < 1) {
+    sendError(res, 400, 'INVALID_HOST_ID', 'Invalid host identifier');
+    return null;
+  }
+  const host = storage.hosts.findById(hostId);
+  if (!host) {
+    sendError(res, 404, 'HOST_NOT_FOUND', 'Host not found');
+    return null;
+  }
+  return host;
+}
 
-  app.post('/api/action', (req, res) => {
-    const { action, cmd } = req.body;
-    const mcp = req.session.mcpath || config.mcPath;
-    let sc;
-    if (action === 'start')
-      sc = "pkill -f 'java.*nogui' 2>/dev/null; sleep 2; cd " + mcp + " && screen -dmS " + config.screen + " java @user_jvm_args.txt @libraries/net/minecraftforge/forge/" + config.forgeVer + "/unix_args.txt nogui";
-    else if (action === 'stop')
-      sc = screenStuff("'stop");
-    else if (action === 'restart')
-      sc = screenStuff("'stop") + "; sleep 10; cd " + mcp + " && screen -dmS " + config.screen + " java @user_jvm_args.txt @libraries/net/minecraftforge/forge/" + config.forgeVer + "/unix_args.txt nogui";
-    else if (action === 'cmd' && cmd && cmd.length < 200)
-      sc = screenStuff("'" + sanitizeCmd(cmd));
-    else if (action === 'backup')
-      sc = "mkdir -p " + config.backupDir + "; tar -czf " + config.backupDir + "/mc_$(date +%Y%m%d_%H%M%S).tar.gz -C " + mcp + " --exclude=libraries --exclude=logs --exclude='*.zip' . && echo DONE";
-    else return res.json({ error: 'unknown action' });
-    sshExec(req, sc, (e, o) => {
-      console.log('[action] ' + action + ' -> ' + (e || (o || 'done')));
-      res.json({ result: e || (o || 'done') });
-    });
-  });
+function sendOperationError(error, res, next) {
+  if (error.code === 'MINECRAFT_ACTION_UNSUPPORTED' || error.code === 'MINECRAFT_INPUT_INVALID') {
+    return sendError(res, 400, error.code, error.message);
+  }
+  if (error.code?.startsWith('SSH_') || error.code?.startsWith('METRICS_')) {
+    return sendError(res, 502, error.code, error.message);
+  }
+  return next(error);
+}
 
-  app.get('/api/log', (req, res) => {
-    const lines = Math.min(Math.max(parseInt(req.query.lines) || config.logLines, 10), config.logMax);
-    sshExec(req, 'tail -' + lines + ' ' + (req.session.mcpath || config.mcPath) + '/logs/latest.log 2>/dev/null',
-      (e, o) => res.json({ log: o || 'No output' }));
-  });
+function registerOperationsRoutes(app, {
+  storage,
+  sshService,
+  minecraft,
+  clock,
+  auditService,
+}) {
+  const minecraftStartsInProgress = new Set();
 
-  app.get('/api/backups', (req, res) => {
-    sshExec(req, "ls -lh " + config.backupDir + "/*.tar.gz 2>/dev/null | awk '{print $5,$NF}' | sed 's|" + config.backupDir + "/||'", (e, o) => {
-      if (e || !o) return res.json([]);
-      res.json(o.split("\n").filter(Boolean).map(l => {
-        const parts = l.trim().split(/s+/);
-        return { size: parts[0] || "-", name: parts.slice(1).join(" ") };
-      }));
-    });
-  });
-
-  app.get('/api/backup/download/:filename', (req, res) => {
-    const { host, pass } = req.session;
-    const safeName = req.params.filename.replace(/\.\./g, '').replace(/[\/\\]/g, '');
-    const filePath = config.backupDir + '/' + safeName;
-    if (isSelf(host)) {
-      if (!fs.existsSync(filePath)) return res.status(404).send('Not found');
-      res.setHeader("Content-Disposition", 'attachment; filename="' + safeName + '"');
-      res.setHeader('Content-Type', 'application/gzip');
-      return fs.createReadStream(filePath).pipe(res);
+  app.get('/api/hosts/:hostId/metrics', async (req, res, next) => {
+    try {
+      const host = findHost(req, res, storage);
+      if (!host) return undefined;
+      const metrics = await collectMetrics(sshService, host, { clock });
+      return res.json({ metrics });
+    } catch (error) {
+      return sendOperationError(error, res, next);
     }
-    if (!host || !pass) return res.status(401).send('Not logged in');
-    const { Client } = require('ssh2');
-    const c = new Client();
-    c.on('ready', () => c.sftp((e, sftp) => {
-      if (e) { c.end(); return res.status(500).send(e.message); }
-      const st = sftp.createReadStream(filePath);
-      st.on('error', e => { c.end(); res.status(500).send(e.message); });
-      res.setHeader("Content-Disposition", 'attachment; filename="' + safeName + '"');
-      res.setHeader('Content-Type', 'application/gzip');
-      st.pipe(res);
-      st.on('end', () => c.end());
-    }));
-    c.on('error', e => res.status(500).send(e.message));
-    const { port, user } = req.session;
-    c.connect({ host, port: port || config.sshPort, username: user || config.sshUser, password: pass, readyTimeout: 8000 });
   });
-};
+
+  app.get('/api/hosts/:hostId/apps/minecraft/status', async (req, res, next) => {
+    try {
+      const host = findHost(req, res, storage);
+      if (!host) return undefined;
+      const result = await sshService.execute(host, minecraft.statusCommand);
+      return res.json({ online: result.code === 0 && result.stdout === 'ONLINE' });
+    } catch (error) {
+      return sendOperationError(error, res, next);
+    }
+  });
+
+  app.get('/api/hosts/:hostId/apps/minecraft/logs', async (req, res, next) => {
+    try {
+      const host = findHost(req, res, storage);
+      if (!host) return undefined;
+      const result = await sshService.execute(host, minecraft.logCommand);
+      if (result.code !== 0) {
+        return sendError(res, 502, 'MINECRAFT_LOG_FAILED', 'Unable to read Minecraft log');
+      }
+      return res.json({ log: result.stdout });
+    } catch (error) {
+      return sendOperationError(error, res, next);
+    }
+  });
+
+  app.post('/api/hosts/:hostId/apps/minecraft/actions', async (req, res, next) => {
+    let host;
+    let operation;
+    let startLockHeld = false;
+    try {
+      host = findHost(req, res, storage);
+      if (!host) return undefined;
+      operation = minecraft.action(req.body.action, req.body);
+      if (operation.auditDetail === 'start') {
+        if (minecraftStartsInProgress.has(host.id)) {
+          auditService.record({
+            adminId: req.session.adminId,
+            hostId: host.id,
+            action: 'minecraft.action',
+            outcome: 'failure',
+            detail: { action: operation.auditDetail, errorCode: 'MINECRAFT_START_IN_PROGRESS' },
+          });
+          return sendError(res, 409, 'MINECRAFT_START_IN_PROGRESS', 'Minecraft is starting');
+        }
+        minecraftStartsInProgress.add(host.id);
+        startLockHeld = true;
+        const status = await sshService.execute(host, minecraft.statusCommand);
+        if (status.code === 0 && status.stdout === 'ONLINE') {
+          auditService.record({
+            adminId: req.session.adminId,
+            hostId: host.id,
+            action: 'minecraft.action',
+            outcome: 'failure',
+            detail: { action: operation.auditDetail, errorCode: 'MINECRAFT_ALREADY_RUNNING' },
+          });
+          return sendError(res, 409, 'MINECRAFT_ALREADY_RUNNING', 'Minecraft is already running');
+        }
+      }
+      const result = await sshService.execute(host, operation.command);
+      if (result.code !== 0) {
+        auditService.record({
+          adminId: req.session.adminId,
+          hostId: host.id,
+          action: 'minecraft.action',
+          outcome: 'failure',
+          detail: { action: operation.auditDetail, errorCode: 'MINECRAFT_ACTION_FAILED' },
+        });
+        return sendError(res, 502, 'MINECRAFT_ACTION_FAILED', 'Minecraft action failed');
+      }
+      auditService.record({
+        adminId: req.session.adminId,
+        hostId: host.id,
+        action: 'minecraft.action',
+        outcome: 'success',
+        detail: { action: operation.auditDetail },
+      });
+      return res.json({
+        ok: true,
+        action: operation.auditDetail,
+        output: result.stdout,
+      });
+    } catch (error) {
+      if (host) {
+        auditService.record({
+          adminId: req.session.adminId,
+          hostId: host.id,
+          action: 'minecraft.action',
+          outcome: 'failure',
+          detail: {
+            action: operation?.auditDetail || req.body.action,
+            errorCode: error.code || 'INTERNAL_ERROR',
+          },
+        });
+      }
+      return sendOperationError(error, res, next);
+    } finally {
+      if (startLockHeld && host) minecraftStartsInProgress.delete(host.id);
+    }
+  });
+
+  app.get('/api/hosts/:hostId/dashboard', async (req, res, next) => {
+    try {
+      if (req.query.window !== '24h') {
+        return sendError(
+          res,
+          400,
+          'INVALID_DASHBOARD_WINDOW',
+          'Dashboard window must be 24h',
+        );
+      }
+      const host = findHost(req, res, storage);
+      if (!host) return undefined;
+      const dashboard = await buildDashboard({
+        storage,
+        sshService,
+        minecraft,
+        host,
+        clock,
+        windowMs: DAY_MS,
+      });
+      return res.json(dashboard);
+    } catch (error) {
+      return sendOperationError(error, res, next);
+    }
+  });
+}
+
+module.exports = { registerOperationsRoutes };
